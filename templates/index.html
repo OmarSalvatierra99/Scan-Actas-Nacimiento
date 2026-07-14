@@ -5,63 +5,71 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Escáner de Actas | OFS Tlaxcala</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="icon" href="{{ url_for('static', filename='img/ofs_logo.png') }}">
   <!-- jsQR para decodificar QR en el navegador -->
   <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 </head>
 
-<body>
-  <header class="header">
-    <div class="header-content">
-      <div class="header-left">
+<body class="actas-page">
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="header-brand">
         <img src="{{ url_for('static', filename='img/ofs_logo.png') }}" alt="Logo OFS Tlaxcala" class="ofs-logo" />
         <div class="header-text">
+          <p class="eyebrow">Órgano de Fiscalización Superior del Estado de Tlaxcala</p>
           <h1>Escáner de Actas de Nacimiento</h1>
-          <p>Sistema oficial de digitalización y registro de actas</p>
+          <p class="subtitle">Sistema oficial de digitalización y registro de actas</p>
         </div>
       </div>
-      <div class="header-right">
-        <div class="user-info">
-          <img src="{{ url_for('static', filename='img/avatar_default.png') }}" alt="Usuario" class="avatar" />
-          <div>
-            <h2>Gobierno del Estado de Tlaxcala</h2>
-            <p>Órgano de Fiscalización Superior</p>
-          </div>
+      <div class="user-badge">
+        <div class="user-meta">
+          <span>Usuario</span>
+          <strong>{{ current_user.display_name if current_user else 'Invitado' }}</strong>
+        </div>
+        <div class="user-actions">
+          <span class="user-role">Autorizado</span>
+          <a href="{{ url_for('logout') }}" class="btn-secondary btn-compact">Cerrar sesión</a>
         </div>
       </div>
     </div>
   </header>
 
-  <main class="container">
-    <section class="scan-methods">
+  <main class="page-content actas-page-content">
+    <section class="panel scan-methods">
+      <div class="panel-header section-header section-header-centered">
+        <h2>Captura y escaneo</h2>
+        <p>Seleccione un método de captura. El sistema mantiene la lógica actual de lectura y guarda en la base de datos con validación de duplicados por CURP o Folio.</p>
+      </div>
       <div class="method-tabs">
         <button class="tab-btn active" data-tab="pdf">📄 Subir Acta PDF</button>
         <button class="tab-btn" data-tab="usb">🔌 Lector QR USB</button>
+        <button class="tab-btn" data-tab="manual">📝 Captura manual</button>
         <button class="tab-btn" data-tab="cam">📷 Cámara del navegador</button>
       </div>
 
       <!-- ===== PDF ===== -->
       <div id="pdf-tab" class="tab-content active">
         <div class="pdf-container">
-          <div class="pdf-instructions">
+          <div class="instruction-card">
             <h3>Instrucciones para subir acta PDF</h3>
             <ol>
               <li>Seleccione el archivo PDF del acta.</li>
               <li>El sistema detectará el QR o extraerá datos del texto.</li>
-              <li>Se registrarán todas las actas válidas.</li>
+              <li>Las actas válidas se guardan en la base de datos sin duplicados.</li>
             </ol>
           </div>
 
           <div class="form-group">
             <input type="file" id="pdfInput" accept=".pdf" class="file-input" style="display: none;">
-            <label for="pdfInput" class="btn btn-primary">📄 Seleccionar PDF</label>
+            <label for="pdfInput" class="btn-primary file-trigger">📄 Seleccionar PDF</label>
             <span id="pdfFileName"></span>
           </div>
 
           <div id="pdfProgress" style="display:none;">
-            <div class="message info">
+            <div class="status status-info progress-status">
               <p>Procesando PDF...</p>
-              <div style="background:#e2e8f0;border-radius:10px;height:10px;margin:10px 0;">
-                <div id="pdfProgressBar" style="background:var(--color-primary-light);height:100%;width:0%;border-radius:10px;transition:width 0.3s;"></div>
+              <div class="progress-track">
+                <div id="pdfProgressBar" class="progress-bar"></div>
               </div>
             </div>
           </div>
@@ -73,12 +81,12 @@
       <!-- ===== USB ===== -->
       <div id="usb-tab" class="tab-content">
         <div class="usb-container">
-          <div class="usb-instructions">
+          <div class="instruction-card">
             <h3>Instrucciones para lector QR USB</h3>
             <ol>
               <li>Conecte el lector QR USB.</li>
               <li>Haga clic en el campo de texto.</li>
-              <li>Escanee el QR y presione ENTER.</li>
+              <li>Escanee el QR y presione ENTER para guardar automáticamente.</li>
             </ol>
           </div>
 
@@ -86,14 +94,103 @@
             <label for="usbInput">Datos del lector USB</label>
             <input type="text" id="usbInput" class="usb-input" placeholder="Haga clic aquí y escanee..." />
           </div>
-          <button id="btnProcessUSB" class="btn btn-primary" disabled>💾 Guardar Acta</button>
+        </div>
+      </div>
+
+      <!-- ===== MANUAL ===== -->
+      <div id="manual-tab" class="tab-content">
+        <div class="manual-container">
+          <div class="instruction-card instruction-card-compact">
+            <h3>Captura manual de acta</h3>
+            <p>Complete los campos disponibles. Para guardar el registro es obligatorio capturar CURP o Folio.</p>
+            <div class="info-pill-row">
+              <span class="info-pill">Registro inmediato en tabla</span>
+              <span class="info-pill">Validación de duplicados</span>
+            </div>
+          </div>
+
+          <form id="manualForm" class="record-form manual-form">
+            <div class="form-note">
+              Capture la información disponible en el acta. Los campos de fecha usan el formato del navegador.
+            </div>
+            <div class="form-grid manual-grid">
+            <div class="field">
+              <label for="manualCurp">CURP</label>
+              <input id="manualCurp" name="CURP" type="text" maxlength="18" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="manualFolio">Folio</label>
+              <input id="manualFolio" name="Folio" type="text" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="manualTomo">Tomo</label>
+              <input id="manualTomo" name="Tomo" type="text" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="manualLibro">Libro</label>
+              <input id="manualLibro" name="Libro" type="text" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="manualFoja">Foja</label>
+              <input id="manualFoja" name="Foja" type="text" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="manualActa">Acta</label>
+              <input id="manualActa" name="Acta" type="text" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="manualEntidad">Entidad</label>
+              <input id="manualEntidad" name="Entidad" type="text" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="manualMunicipio">Municipio</label>
+              <input id="manualMunicipio" name="Municipio" type="text" autocomplete="off" />
+            </div>
+            <div class="field field-full">
+              <label for="manualRegistrado">Registrado</label>
+              <input id="manualRegistrado" name="Registrado" type="text" placeholder="Nombre completo" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="manualPadre">Padre</label>
+              <input id="manualPadre" name="Padre" type="text" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="manualMadre">Madre</label>
+              <input id="manualMadre" name="Madre" type="text" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="manualFechaNacimiento">Fecha de nacimiento</label>
+              <input id="manualFechaNacimiento" name="FechaNacimiento" type="date" />
+            </div>
+            <div class="field">
+              <label for="manualSexo">Sexo</label>
+              <select id="manualSexo" name="Sexo">
+                <option value="">Seleccionar</option>
+                <option value="H">H</option>
+                <option value="M">M</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="manualFechaRegistro">Fecha de registro</label>
+              <input id="manualFechaRegistro" name="FechaRegistro" type="date" />
+            </div>
+            <div class="field">
+              <label for="manualOficial">Oficial</label>
+              <input id="manualOficial" name="Oficial" type="text" autocomplete="off" />
+            </div>
+            </div>
+            <div class="manual-actions">
+              <button type="submit" class="btn-primary">Guardar manual</button>
+              <button type="button" class="btn-secondary" id="manualClear">Limpiar</button>
+            </div>
+          </form>
         </div>
       </div>
 
       <!-- ===== CÁMARA ===== -->
       <div id="cam-tab" class="tab-content">
         <div class="cam-container">
-          <div class="usb-instructions">
+          <div class="instruction-card">
             <h3>Escaneo con cámara del navegador</h3>
             <ol>
               <li>Concede permiso a la cámara.</li>
@@ -109,8 +206,8 @@
           </div>
 
           <div class="cam-controls">
-            <button id="btnStartCam" class="btn btn-primary">▶ Iniciar cámara</button>
-            <button id="btnStopCam" class="btn btn-error" disabled>■ Detener</button>
+            <button id="btnStartCam" class="btn-primary">▶ Iniciar cámara</button>
+            <button id="btnStopCam" class="btn-secondary btn-danger" disabled>■ Detener</button>
             <span id="camStatus" class="cam-status">Inactiva</span>
           </div>
         </div>
@@ -119,23 +216,57 @@
 
     <div id="resultMessage" class="result-message"></div>
 
-    <section class="controls-panel">
+    <section class="panel controls-panel">
       <div class="stats">
-        Total de actas escaneadas: <strong id="totalRegistros">{{ total }}</strong>
+        Total de actas en vista: <strong id="totalRegistros">{{ total }}</strong>
+        <span class="data-status">Base de datos activa · Sin duplicados</span>
       </div>
       <div class="actions">
-        <a href="{{ url_for('descargar_excel') }}" class="btn btn-download">📥 Descargar Excel</a>
-        <button id="btnLimpiar" class="btn btn-error">🗑️ Limpiar Todo</button>
+        <a href="{{ url_for('descargar_excel', q=filtros.q, municipio=filtros.municipio, fecha_desde=filtros.fecha_desde, fecha_hasta=filtros.fecha_hasta) }}" class="btn-secondary">📥 Descargar Excel</a>
       </div>
     </section>
 
-    <section class="table-panel">
-      <h2>📋 Actas Escaneadas (más recientes primero)</h2>
+    <section class="panel filters-panel">
+      <div class="panel-header section-header">
+        <h2>Filtros de consulta</h2>
+        <p>Los filtros aplican a la vista actual y a la exportación en Excel.</p>
+      </div>
+      <form id="filtrosForm" class="filters-form" method="GET" action="{{ url_for('index') }}">
+        <div class="form-grid filters-grid">
+          <div class="field">
+            <label for="filtroQ">Buscar</label>
+            <input id="filtroQ" type="text" name="q" value="{{ filtros.q }}" placeholder="CURP, Folio, Acta, Nombre..." />
+          </div>
+          <div class="field">
+            <label for="filtroMunicipio">Municipio</label>
+            <input id="filtroMunicipio" type="text" name="municipio" value="{{ filtros.municipio }}" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="filtroDesde">Fecha desde</label>
+            <input id="filtroDesde" type="date" name="fecha_desde" value="{{ filtros.fecha_desde }}" />
+          </div>
+          <div class="field">
+            <label for="filtroHasta">Fecha hasta</label>
+            <input id="filtroHasta" type="date" name="fecha_hasta" value="{{ filtros.fecha_hasta }}" />
+          </div>
+        </div>
+        <div class="filter-actions">
+          <button type="submit" class="btn-primary">Filtrar</button>
+          <a class="btn-secondary" href="{{ url_for('index') }}">Limpiar</a>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel table-panel">
+      <div class="panel-header section-header">
+        <h2>📋 Actas escaneadas</h2>
+        <p>Vista ordenada por fecha de escaneo, de la más reciente a la más antigua.</p>
+      </div>
       <div id="tablaRegistros">{% include '_tabla_registros.html' %}</div>
     </section>
   </main>
 
-  <footer class="footer">
+  <footer class="site-footer">
     <p>&copy; {{ current_year }} Gobierno del Estado de Tlaxcala · Órgano de Fiscalización Superior</p>
   </footer>
 
@@ -152,29 +283,30 @@
           btn.classList.add('active');
           document.getElementById(`${tab}-tab`).classList.add('active');
           if (tab === 'usb') setTimeout(() => document.getElementById('usbInput')?.focus(), 200);
+          if (tab === 'manual') setTimeout(() => document.getElementById('manualCurp')?.focus(), 200);
         });
       });
     });
 
     // ===== USB input =====
     const usbInput = document.getElementById('usbInput');
-    const btnProcessUSB = document.getElementById('btnProcessUSB');
     if (usbInput) {
-      usbInput.addEventListener('input', () => {
-        btnProcessUSB.disabled = usbInput.value.trim().length === 0;
-      });
-      btnProcessUSB.addEventListener('click', async () => {
-        const v = usbInput.value.trim();
+      const procesarUSB = async () => {
+        const v = usbInput.value.replace(/[\r\n]+/g, '').trim();
         if (!v) return;
         await postQR(v);
         usbInput.value = '';
-        btnProcessUSB.disabled = true;
         usbInput.focus();
+      };
+      usbInput.addEventListener('input', () => {
+        if (/[\r\n]/.test(usbInput.value)) {
+          procesarUSB();
+        }
       });
       usbInput.addEventListener('keydown', async (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          btnProcessUSB.click();
+          procesarUSB();
         }
       });
     }
@@ -193,9 +325,12 @@
         pdfProgressBar.style.width = '15%';
         const form = new FormData();
         form.append('pdf_file', f);
+        const filtros = getFiltros();
+        Object.entries(filtros).forEach(([k, v]) => form.append(k, v));
         const res = await fetch('/procesar_pdf', { method: 'POST', body: form });
         pdfProgressBar.style.width = '60%';
         const data = await res.json();
+        if (handleAuthRedirect(data)) return;
         pdfProgressBar.style.width = '100%';
         showMessage(data.success, data.message || 'Operación completada');
         if (data.tabla_html) refreshTable(data.tabla_html, data.total_registros);
@@ -268,22 +403,60 @@
     btnStartCam?.addEventListener('click', startCam);
     btnStopCam?.addEventListener('click', stopCam);
 
+    // ===== Captura manual =====
+    const manualForm = document.getElementById('manualForm');
+    const manualClear = document.getElementById('manualClear');
+    if (manualForm) {
+      manualForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const formData = new FormData(manualForm);
+        const registro = {};
+        for (const [k, v] of formData.entries()) {
+          registro[k] = (v || '').toString().trim();
+        }
+        if (!registro.CURP && !registro.Folio) {
+          showMessage(false, 'Debe capturar CURP o Folio');
+          return;
+        }
+        const res = await fetch('/procesar_manual', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ registro, filtros: getFiltros() })
+        });
+        const data = await res.json();
+        if (handleAuthRedirect(data)) return;
+        showMessage(data.success, data.message || (data.success ? 'Registrado' : 'Error'));
+        if (data.tabla_html) refreshTable(data.tabla_html, data.total_registros);
+        if (data.success) manualForm.reset();
+      });
+    }
+    manualClear?.addEventListener('click', () => manualForm?.reset());
+
     // ===== Helpers =====
     async function postQR(qrText) {
       const res = await fetch('/procesar_qr', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ qr_data: qrText })
+        body: JSON.stringify({ qr_data: qrText, filtros: getFiltros() })
       });
       const data = await res.json();
+      if (handleAuthRedirect(data)) return data;
       showMessage(data.success, data.message || (data.success ? 'Registrado' : 'Error'));
       if (data.tabla_html) refreshTable(data.tabla_html, data.total_registros);
       return data;
     }
 
+    function handleAuthRedirect(data) {
+      if (data?.login_required && data?.redirect_url) {
+        window.location.href = data.redirect_url;
+        return true;
+      }
+      return false;
+    }
+
     function showMessage(ok, msg) {
       const el = document.getElementById('resultMessage');
-      el.className = 'message ' + (ok ? 'success' : 'error');
+      el.className = 'status ' + (ok ? 'status-success' : 'status-error');
       el.textContent = msg;
       setTimeout(() => { el.className = 'result-message'; el.textContent = ''; }, 5000);
     }
@@ -293,17 +466,18 @@
       document.getElementById('totalRegistros').textContent = total;
     }
 
-    // Limpiar todo
-    document.getElementById('btnLimpiar')?.addEventListener('click', async () => {
-      const res = await fetch('/limpiar_registros', { method: 'POST' });
-      const data = await res.json();
-      showMessage(data.success, data.message || 'Listo');
-      if (data.tabla_html) refreshTable(data.tabla_html, 0);
-    });
+    function getFiltros() {
+      return {
+        q: document.getElementById('filtroQ')?.value?.trim() || '',
+        municipio: document.getElementById('filtroMunicipio')?.value?.trim() || '',
+        fecha_desde: document.getElementById('filtroDesde')?.value || '',
+        fecha_hasta: document.getElementById('filtroHasta')?.value || ''
+      };
+    }
+
   </script>
 
   <!-- Si usas main.js adicional, mantenlo debajo -->
   <!-- <script src="{{ url_for('static', filename='js/main.js') }}"></script> -->
 </body>
 </html>
-

@@ -3,9 +3,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# AI agent files
-AGENTS.md
-CLAUDE.md
+# AI agent files (kept in prompts/)
 GEMINI.md
 .cursorrules
 .cursor/
@@ -58,8 +56,6 @@ dist/
 /tmp/
 temp/
 *.tmp
-desploy/
-
 # Test coverage
 .coverage
 htmlcov/
@@ -68,7 +64,7 @@ htmlcov/
 # Logs
 gunicorn.log
 *.log.*
-logs/
+logs/*.log
 
 # System files
 *.sock

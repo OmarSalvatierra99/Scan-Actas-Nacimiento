@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Escáner de Actas · Acceso</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="icon" href="{{ url_for('static', filename='img/ofs_logo.png') }}">
+</head>
+<body class="login-page">
+    <main class="login-shell" aria-labelledby="login-title">
+        <section class="login-auth-panel" aria-label="Formulario de acceso">
+            <div class="login-logo-wrap" aria-hidden="true">
+                <img src="{{ url_for('static', filename='img/ofs_logo.png') }}" alt="Logo institucional" class="ofs-logo">
+            </div>
+
+            <div class="panel-header login-header">
+                <p class="eyebrow">Órgano de Fiscalización Superior del Estado de Tlaxcala</p>
+                <h1 id="login-title">Escáner de Actas</h1>
+                <p>Seleccione su usuario para continuar.</p>
+            </div>
+
+            {% if error %}
+            <div class="status status-error">{{ error }}</div>
+            {% endif %}
+
+            <aside class="login-access-card" aria-label="Usuarios autorizados">
+                <h3>Usuarios autorizados</h3>
+                <div class="login-access-list">
+                    {% if usuarios_activos %}
+                        {% for usuario in usuarios_activos %}
+                        <button class="login-access-user{% if submitted_username == usuario.username %} is-selected{% endif %}" type="button" data-username="{{ usuario.username }}" data-display="{{ usuario.display_name }}">
+                            <span class="login-access-initials" aria-hidden="true">{{ usuario.display_name[:2] | upper }}</span>
+                            <span class="login-access-meta">
+                                <strong>{{ usuario.display_name }}</strong>
+                            </span>
+                        </button>
+                        {% endfor %}
+                    {% else %}
+                        <div class="login-access-user is-selected">
+                            <span class="login-access-meta">
+                                <strong>Sin usuarios configurados</strong>
+                            </span>
+                        </div>
+                    {% endif %}
+                </div>
+            </aside>
+
+            <form class="record-form login-form" method="POST" autocomplete="off">
+                <input id="username" name="username" type="hidden" value="{{ submitted_username }}" required>
+                <input type="hidden" name="next" value="{{ next_url }}">
+
+                <div id="loginPasswordPanel" class="login-password-panel{% if submitted_username %} is-visible{% endif %}" aria-live="polite">
+                    <h3 class="login-password-title">Contraseña de <span id="selectedUserName">{{ selected_display }}</span></h3>
+                    <div class="field">
+                        <label for="password">Contraseña</label>
+                        <input id="password" name="password" type="password" required>
+                    </div>
+                    <button class="btn-primary" type="submit">Entrar</button>
+                </div>
+            </form>
+        </section>
+    </main>
+
+    <footer class="site-footer login-footer">
+        © Órgano de Fiscalización Superior del Estado de Tlaxcala · Escáner de Actas
+    </footer>
+
+    <script>
+        var usernameField = document.getElementById('username');
+        var passwordField = document.getElementById('password');
+        var passwordPanel = document.getElementById('loginPasswordPanel');
+        var selectedUserName = document.getElementById('selectedUserName');
+
+        document.querySelectorAll('.login-access-user').forEach(function (button) {
+            button.addEventListener('click', function () {
+                if (!usernameField || !passwordPanel || !selectedUserName) return;
+
+                document.querySelectorAll('.login-access-user').forEach(function (item) {
+                    item.classList.remove('is-selected');
+                });
+
+                button.classList.add('is-selected');
+                usernameField.value = button.dataset.username || '';
+                selectedUserName.textContent = button.dataset.display || 'usuario';
+                passwordPanel.classList.add('is-visible');
+
+                if (passwordField) {
+                    passwordField.value = '';
+                    passwordField.focus();
+                }
+            });
+        });
+    </script>
+</body>
+</html>

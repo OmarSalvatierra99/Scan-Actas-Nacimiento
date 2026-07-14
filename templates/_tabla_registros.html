@@ -1,6 +1,6 @@
 <div id="tablaRegistros">
   {% if registros %}
-  <div class="table-container">
+  <div class="table-wrap table-container">
     <table class="registros-table">
       <thead>
         <tr>
@@ -15,7 +15,7 @@
         </tr>
       </thead>
       <tbody>
-        {% for registro in registros | reverse %}
+        {% for registro in registros %}
         <tr>
           <td class="numero">{{ loop.index }}</td>
           <td>{{ registro.Registrado or "-" }}</td>
@@ -31,9 +31,9 @@
     </table>
   </div>
   {% else %}
-  <div class="empty-table">
-    No hay actas escaneadas aún. Comience escaneando un código QR.
+  <div class="empty-state empty-table">
+    No hay actas escaneadas aún.
+    <span>Comience subiendo un PDF, usando el lector USB, captura manual o cámara.</span>
   </div>
   {% endif %}
 </div>
-

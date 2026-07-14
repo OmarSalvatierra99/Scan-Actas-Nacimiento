@@ -1,0 +1,33 @@
+[Unit]
+Description=Portfolio Scan Actas de Nacimiento (Gunicorn)
+After=network.target
+
+[Service]
+Type=simple
+User=gabo
+Group=gabo
+WorkingDirectory=/home/gabo/portfolio/projects/12-scan-actas-nacimiento
+EnvironmentFile=-/home/gabo/portfolio/projects/12-scan-actas-nacimiento/.env
+Environment="PATH=/home/gabo/portfolio/projects/12-scan-actas-nacimiento/venv/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PYTHONUNBUFFERED=1"
+ExecStartPre=/usr/bin/mkdir -p /home/gabo/portfolio/projects/12-scan-actas-nacimiento/logs
+ExecStart=/home/gabo/portfolio/projects/12-scan-actas-nacimiento/venv/bin/gunicorn \
+  --workers 3 \
+  --timeout 120 \
+  --bind 127.0.0.1:5012 \
+  --access-logfile /home/gabo/portfolio/projects/12-scan-actas-nacimiento/logs/gunicorn-access.log \
+  --error-logfile /home/gabo/portfolio/projects/12-scan-actas-nacimiento/logs/gunicorn-error.log \
+  --log-level info \
+  app:app
+
+Restart=on-failure
+RestartSec=5
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=portfolio-scan-actas
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

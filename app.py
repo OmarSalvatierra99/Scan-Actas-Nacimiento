@@ -1,14 +1,25 @@
 import re
 import os
+import sys
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
 import base64
 import tempfile
+import sqlite3
+from functools import wraps
 from io import BytesIO
 from threading import RLock
 from datetime import datetime
+from pathlib import Path
 
 import openpyxl
 from openpyxl import Workbook
-from flask import Flask, render_template, request, jsonify, send_file
+from flask import Flask, render_template, request, jsonify, send_file, redirect, url_for, session
+from werkzeug.security import check_password_hash, generate_password_hash
 import cv2
 import numpy as np
 import fitz  # PyMuPDF
@@ -16,15 +27,95 @@ import fitz  # PyMuPDF
 app = Flask(__name__)
 
 # ===== Config =====
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, 'data')
+DB_PATH = os.path.join(DATA_DIR, 'actas.db')
+WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
+if str(WORKSPACE_ROOT) not in sys.path:
+    sys.path.insert(0, str(WORKSPACE_ROOT))
+
+from shared_user_catalog import build_user_map, get_display_name, ordered_users
+from sso import clear_sso_cookie, read_sso_username, set_sso_cookie
+
+PROJECT_KEY = "12-scan-actas-nacimiento"
+app.secret_key = os.getenv('SECRET_KEY')
+
+
+def _build_users() -> dict:
+    users: dict = {}
+    for username, payload in build_user_map(PROJECT_KEY).items():
+        users[username] = {
+            'password_hash': generate_password_hash(payload["password"]),
+            'display_name': payload["display_name"],
+            'role': payload["role"] or 'viewer',
+        }
+    return users
+
+
+USERS = _build_users()
+
 ENCABEZADOS = [
     'Tomo', 'Libro', 'Foja', 'Acta', 'Entidad', 'Municipio',
     'CURP', 'Registrado', 'Padre', 'Madre', 'FechaNacimiento',
     'Sexo', 'FechaRegistro', 'Oficial', 'Folio', 'FechaEscaneo'
 ]
 
-# Registros en memoria (no se guardan en disco)
-REGISTROS = []
 _LOCK = RLock()
+_COLUMN_MAP = {
+    'Tomo': 'tomo',
+    'Libro': 'libro',
+    'Foja': 'foja',
+    'Acta': 'acta',
+    'Entidad': 'entidad',
+    'Municipio': 'municipio',
+    'CURP': 'curp',
+    'Registrado': 'registrado',
+    'Padre': 'padre',
+    'Madre': 'madre',
+    'FechaNacimiento': 'fecha_nacimiento',
+    'Sexo': 'sexo',
+    'FechaRegistro': 'fecha_registro',
+    'Oficial': 'oficial',
+    'Folio': 'folio',
+    'FechaEscaneo': 'fecha_escaneo',
+}
+
+
+def _get_db_connection():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS actas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tomo TEXT,
+                libro TEXT,
+                foja TEXT,
+                acta TEXT,
+                entidad TEXT,
+                municipio TEXT,
+                curp TEXT UNIQUE,
+                registrado TEXT,
+                padre TEXT,
+                madre TEXT,
+                fecha_nacimiento TEXT,
+                sexo TEXT,
+                fecha_registro TEXT,
+                oficial TEXT,
+                folio TEXT UNIQUE,
+                fecha_escaneo TEXT
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_actas_fecha_escaneo ON actas(fecha_escaneo)"
+        )
 
 
 # ===== Utilidades =====
@@ -69,36 +160,154 @@ def _clave_registro(registro):
     return registro.get('Folio') or registro.get('CURP')
 
 
+def _value_or_none(value):
+    value = (value or '').strip()
+    return value if value else None
+
+
+def _buscar_duplicado(conn, registro):
+    folio = _value_or_none(registro.get('Folio'))
+    curp = _value_or_none(registro.get('CURP'))
+    if folio:
+        row = conn.execute(
+            "SELECT folio FROM actas WHERE folio = ?",
+            (folio,)
+        ).fetchone()
+        if row:
+            return 'Folio', folio
+    if curp:
+        row = conn.execute(
+            "SELECT curp FROM actas WHERE curp = ?",
+            (curp,)
+        ).fetchone()
+        if row:
+            return 'CURP', curp
+    return None
+
+
 def guardar_registro(registro):
-    """Guarda en memoria. Evita duplicados por Folio o CURP."""
+    """Guarda en base de datos. Evita duplicados por Folio o CURP."""
     try:
         clave = _clave_registro(registro)
         if not clave:
             return False, "Error: No se encontró Folio ni CURP en el código QR."
 
+        if registro.get('CURP'):
+            registro['CURP'] = registro.get('CURP', '').strip().upper()
+        if registro.get('Folio'):
+            registro['Folio'] = registro.get('Folio', '').strip()
+
+        registro['FechaEscaneo'] = registro.get(
+            'FechaEscaneo',
+            datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        )
+        fila = {h: registro.get(h, '') for h in ENCABEZADOS}
+
         with _LOCK:
-            for r in REGISTROS:
-                if (registro.get('Folio') and r.get('Folio') == registro.get('Folio')) or \
-                   (registro.get('CURP') and r.get('CURP') == registro.get('CURP')):
-                    return False, f"Acta DUPLICADA. Ya existe {('Folio: '+registro.get('Folio')) if registro.get('Folio') else ('CURP: '+registro.get('CURP'))}."
+            with _get_db_connection() as conn:
+                duplicado = _buscar_duplicado(conn, fila)
+                if duplicado:
+                    campo, valor = duplicado
+                    return False, f"Acta DUPLICADA. Ya existe {campo}: {valor}."
 
-            # normalizar orden de columnas
-            fila = {h: registro.get(h, '') for h in ENCABEZADOS}
-            REGISTROS.append(fila)
+                columnas = [_COLUMN_MAP[h] for h in ENCABEZADOS]
+                placeholders = ','.join(['?'] * len(columnas))
+                valores = [_value_or_none(fila.get(h)) for h in ENCABEZADOS]
+                conn.execute(
+                    f"INSERT INTO actas ({','.join(columnas)}) VALUES ({placeholders})",
+                    valores
+                )
+                conn.commit()
 
-        return True, f"Acta registrada ({'Folio' if registro.get('Folio') else 'CURP'}: {clave}) exitosamente"
+        return True, f"Acta registrada ({'Folio' if fila.get('Folio') else 'CURP'}: {clave}) exitosamente"
     except Exception as e:
         return False, f"Error al guardar: {str(e)}"
 
 
-def obtener_registros():
-    with _LOCK:
-        # Más recientes primero por FechaEscaneo
-        return sorted(
-            REGISTROS,
-            key=lambda r: r.get('FechaEscaneo', ''),
-            reverse=True
+def _normalizar_filtros(raw):
+    filtros = {
+        'q': '',
+        'municipio': '',
+        'fecha_desde': '',
+        'fecha_hasta': '',
+    }
+    if not raw:
+        return filtros
+    for key in filtros:
+        value = raw.get(key, '')
+        filtros[key] = value.strip() if isinstance(value, str) else value
+    return filtros
+
+
+def _build_where_clause(filtros):
+    filtros = filtros or {}
+    condiciones = []
+    valores = []
+
+    q = (filtros.get('q') or '').strip()
+    if q:
+        like = f"%{q}%"
+        condiciones.append(
+            """
+            (registrado LIKE ? OR curp LIKE ? OR folio LIKE ? OR acta LIKE ?
+             OR municipio LIKE ? OR entidad LIKE ? OR padre LIKE ? OR madre LIKE ?)
+            """
         )
+        valores.extend([like] * 8)
+
+    municipio = (filtros.get('municipio') or '').strip()
+    if municipio:
+        condiciones.append("municipio LIKE ?")
+        valores.append(f"%{municipio}%")
+
+    fecha_desde = (filtros.get('fecha_desde') or '').strip()
+    if fecha_desde:
+        condiciones.append("date(fecha_escaneo) >= date(?)")
+        valores.append(fecha_desde)
+
+    fecha_hasta = (filtros.get('fecha_hasta') or '').strip()
+    if fecha_hasta:
+        condiciones.append("date(fecha_escaneo) <= date(?)")
+        valores.append(fecha_hasta)
+
+    if not condiciones:
+        return "", []
+    return "WHERE " + " AND ".join(condiciones), valores
+
+
+def obtener_registros(filtros=None):
+    where_sql, valores = _build_where_clause(filtros)
+    with _LOCK:
+        with _get_db_connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT tomo, libro, foja, acta, entidad, municipio, curp,
+                       registrado, padre, madre, fecha_nacimiento, sexo,
+                       fecha_registro, oficial, folio, fecha_escaneo
+                FROM actas
+                {where_sql}
+                ORDER BY fecha_escaneo DESC
+                """,
+                valores
+            ).fetchall()
+        registros = []
+        for row in rows:
+            registros.append({
+                h: row[_COLUMN_MAP[h]] or ''
+                for h in ENCABEZADOS
+            })
+        return registros
+
+
+def contar_registros(filtros=None):
+    where_sql, valores = _build_where_clause(filtros)
+    with _LOCK:
+        with _get_db_connection() as conn:
+            row = conn.execute(
+                f"SELECT COUNT(1) AS total FROM actas {where_sql}",
+                valores
+            ).fetchone()
+            return row['total'] if row else 0
 
 
 def procesar_imagen_qr(image_data):
@@ -247,26 +456,145 @@ def procesar_pdf_con_fallback(pdf_bytes):
     return [], 'fallo'
 
 
+# Inicializar base de datos al arrancar
+init_db()
+
+
+def get_current_user():
+    username = session.get('user')
+    if not username:
+        return None
+    user = USERS.get(username)
+    if not user:
+        return None
+    return {
+        'username': username,
+        'display_name': user['display_name'],
+        'role': user['role'],
+    }
+
+
+def hydrate_session_from_sso():
+    username = read_sso_username()
+    user = USERS.get(username)
+    if not user:
+        return False
+    session.permanent = True
+    session['user'] = username
+    session['role'] = user['role']
+    return True
+
+
+def _resolve_next_url(raw_next):
+    next_url = (raw_next or '').strip()
+    if next_url.startswith('/') and not next_url.startswith('//'):
+        return next_url
+    return ''
+
+
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if get_current_user() is None:
+            hydrate_session_from_sso()
+        if get_current_user() is None:
+            login_url = url_for('login', next=request.path)
+            if request.path.startswith('/procesar_'):
+                return jsonify({
+                    'success': False,
+                    'message': 'La sesión expiró. Inicia sesión nuevamente.',
+                    'login_required': True,
+                    'redirect_url': login_url,
+                }), 401
+            return redirect(login_url)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+@app.context_processor
+def inject_template_globals():
+    return {'current_user': get_current_user()}
+
+
 # ===== Rutas =====
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    if get_current_user() is None:
+        hydrate_session_from_sso()
+    current_user = get_current_user()
+    if request.method == 'GET' and current_user is not None:
+        return set_sso_cookie(redirect(url_for('index')), current_user['username'])
+
+    error = None
+    next_url = _resolve_next_url(request.values.get('next', ''))
+    submitted_username = (request.form.get('username') or '').strip().lower()
+
+    if request.method == 'POST':
+        password = request.form.get('password', '').strip()
+        user = USERS.get(submitted_username)
+        if not user or not check_password_hash(user['password_hash'], password):
+            error = 'Usuario o contraseña incorrectos.'
+        else:
+            session.clear()
+            session.permanent = True
+            session['user'] = submitted_username
+            session['role'] = user['role']
+            return set_sso_cookie(redirect(next_url or url_for('index')), submitted_username)
+
+    usuarios_activos = ordered_users(PROJECT_KEY, priority={"luis": 0, "gabo": 1})
+    return render_template(
+        'login.html',
+        error=error,
+        next_url=next_url,
+        usuarios_activos=usuarios_activos,
+        submitted_username=submitted_username,
+        selected_display=get_display_name(submitted_username, fallback='usuario'),
+    )
+
+
+@app.route('/api/health')
+@app.route('/health')
+def health_check():
+    return jsonify({'status': 'ok', 'service': 'scan-actas'}), 200
+
+
+@app.get('/logout')
+def logout():
+    session.clear()
+    return clear_sso_cookie(redirect(url_for('login')))
+
+
 @app.route('/')
+@login_required
 def index():
-    registros = obtener_registros()
-    return render_template('index.html', registros=registros, total=len(registros), current_year=datetime.now().year)
+    filtros = _normalizar_filtros(request.args)
+    registros = obtener_registros(filtros)
+    return render_template(
+        'index.html',
+        registros=registros,
+        total=contar_registros(filtros),
+        current_year=datetime.now().year,
+        filtros=filtros
+    )
 
 
 @app.route('/procesar_qr', methods=['POST'])
+@login_required
 def procesar_qr():
     try:
-        data = request.json.get('qr_data', '').strip()
+        payload = request.json or {}
+        data = payload.get('qr_data', '').strip()
         if not data:
             return jsonify({'success': False, 'message': 'Datos QR vacíos'})
         registro = parsear_qr(data)
         success, message = guardar_registro(registro)
-        tabla_html = render_template('_tabla_registros.html', registros=obtener_registros())
+        filtros = _normalizar_filtros(payload.get('filtros', {}))
+        tabla_html = render_template('_tabla_registros.html', registros=obtener_registros(filtros))
         return jsonify({
             'success': success,
             'message': message,
-            'total_registros': len(obtener_registros()),
+            'total_registros': contar_registros(filtros),
             'tabla_html': tabla_html
         })
     except Exception as e:
@@ -274,21 +602,24 @@ def procesar_qr():
 
 
 @app.route('/procesar_imagen_qr', methods=['POST'])
+@login_required
 def procesar_imagen_qr_route():
     try:
-        image_data = request.json.get('image_data', '')
+        payload = request.json or {}
+        image_data = payload.get('image_data', '')
         if not image_data:
             return jsonify({'success': False, 'message': 'No se recibió imagen'})
         qr_text = procesar_imagen_qr(image_data)
         if qr_text:
             registro = parsear_qr(qr_text)
             success, message = guardar_registro(registro)
-            tabla_html = render_template('_tabla_registros.html', registros=obtener_registros())
+            filtros = _normalizar_filtros(payload.get('filtros', {}))
+            tabla_html = render_template('_tabla_registros.html', registros=obtener_registros(filtros))
             return jsonify({
                 'success': success,
                 'message': message,
                 'qr_data': qr_text,
-                'total_registros': len(obtener_registros()),
+                'total_registros': contar_registros(filtros),
                 'tabla_html': tabla_html
             })
         return jsonify({'success': False, 'message': 'No se detectó QR'})
@@ -297,6 +628,7 @@ def procesar_imagen_qr_route():
 
 
 @app.route('/procesar_pdf', methods=['POST'])
+@login_required
 def procesar_pdf():
     try:
         if 'pdf_file' not in request.files:
@@ -322,23 +654,54 @@ def procesar_pdf():
             if success:
                 ok += 1
 
-        tabla_html = render_template('_tabla_registros.html', registros=obtener_registros())
+        filtros = _normalizar_filtros(request.form)
+        tabla_html = render_template('_tabla_registros.html', registros=obtener_registros(filtros))
         return jsonify({
             'success': True,
             'message': f'Procesados {ok}/{len(hallados)} usando {metodo}',
             'metodo_utilizado': metodo,
             'resultados': resultados,
-            'total_registros': len(obtener_registros()),
+            'total_registros': contar_registros(filtros),
             'tabla_html': tabla_html
         })
     except Exception as e:
         return jsonify({'success': False, 'message': f'Error procesando PDF: {str(e)}'}), 500
 
 
+@app.route('/procesar_manual', methods=['POST'])
+@login_required
+def procesar_manual():
+    try:
+        payload = request.json or {}
+        registro = payload.get('registro') or {}
+        if not isinstance(registro, dict):
+            return jsonify({'success': False, 'message': 'Formato inválido'}), 400
+
+        limpio = {
+            h: (registro.get(h, '') or '').strip()
+            for h in ENCABEZADOS
+            if h != 'FechaEscaneo'
+        }
+
+        success, message = guardar_registro(limpio)
+        filtros = _normalizar_filtros(payload.get('filtros', {}))
+        tabla_html = render_template('_tabla_registros.html', registros=obtener_registros(filtros))
+        return jsonify({
+            'success': success,
+            'message': message,
+            'total_registros': contar_registros(filtros),
+            'tabla_html': tabla_html
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'Error guardando manual: {str(e)}'}), 500
+
+
 @app.route('/descargar_excel')
+@login_required
 def descargar_excel():
     """Genera Excel en memoria. No escribe a disco."""
     try:
+        filtros = _normalizar_filtros(request.args)
         wb = Workbook()
         ws = wb.active
         ws.title = "Actas Escaneadas"
@@ -346,7 +709,7 @@ def descargar_excel():
             c = ws.cell(row=1, column=col, value=encabezado)
             c.font = openpyxl.styles.Font(bold=True)
 
-        for r in obtener_registros():
+        for r in obtener_registros(filtros):
             ws.append([r.get(h, '') for h in ENCABEZADOS])
 
         bio = BytesIO()
@@ -364,17 +727,6 @@ def descargar_excel():
         return jsonify({'success': False, 'message': f'Error al descargar: {str(e)}'}), 500
 
 
-@app.route('/limpiar_registros', methods=['POST'])
-def limpiar_registros():
-    try:
-        with _LOCK:
-            REGISTROS.clear()
-        tabla_html = render_template('_tabla_registros.html', registros=[])
-        return jsonify({'success': True, 'message': 'Registros limpiados', 'tabla_html': tabla_html})
-    except Exception as e:
-        return jsonify({'success': False, 'message': f'Error al limpiar: {str(e)}'}), 500
-
-
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5008)
-
+    port = int(os.environ.get('PORT', 5012))
+    app.run(host='0.0.0.0', port=port, debug=os.environ.get('FLASK_DEBUG', 'False').lower() == 'true')
